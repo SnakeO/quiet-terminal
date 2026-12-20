@@ -27,7 +27,7 @@ function syncReadInputs(ctx: ExtensionContext, mode: InteractiveMode, reactive: 
 	const present: InteractiveMode["presentReadGroup"] = function (this: InteractiveMode, options) {
 		const pending = original.call(this, options);
 		const { group, block } = pending;
-		if (!group || this.viewSession.sessionManager !== ctx.sessionManager || watched.has(group)) return pending;
+		if (!group || this.session.sessionManager !== ctx.sessionManager || this.collabGuest || watched.has(group)) return pending;
 		watched.add(group);
 		createRoot(dispose => {
 			stops.add(dispose);

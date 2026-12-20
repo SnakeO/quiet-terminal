@@ -32,11 +32,14 @@ function driver(mode = "tui", kind = "main", hasUI = true, mount: typeof attach 
 	} };
 	type EventHandler = (event: object, context: typeof ctx) => unknown;
 	const hooks = new Map<string, EventHandler>();
-	let present!: (block: TranscriptBlock) => TranscriptPresentation;
+	let present!: (block: TranscriptBlock, session?: string) => TranscriptPresentation;
+	let focused: string | undefined;
 	let toggle!: (args: string, context: typeof ctx) => Promise<void>;
 	quietTerminal({
 		on(name: string, handle: EventHandler) { hooks.set(name, handle); },
-		registerTranscriptPresenter(fn: typeof present) { present = fn; },
+		registerTranscriptPresenter(fn: typeof present, options?: { focusedSubagents?: boolean }) {
+			present = options?.focusedSubagents ? fn : block => fn(block);
+		},
 		registerCommand(name: string, command: { handler: typeof toggle }) {
 			if (name === "quiet-details") toggle = command.handler;
 		},
@@ -54,7 +57,7 @@ function driver(mode = "tui", kind = "main", hasUI = true, mount: typeof attach 
 	}
 	function presentation(tool: Tool, frame: object = {}) {
 		return present(Object.freeze({ type: "toolCall" as const, toolName: tool.name, id: tool.id,
-			args: tool.arguments, isError: false, isPartial: false, ...frame }));
+			args: tool.arguments, isError: false, isPartial: false, ...frame }), focused);
 	}
 	function row(tool: Tool, frame: object = {}) {
 		const answer = presentation(tool, frame);
@@ -64,7 +67,11 @@ function driver(mode = "tui", kind = "main", hasUI = true, mount: typeof attach 
 	}
 	function rows(tools: Tool[]) { return tools.map(t => row(t)).filter(text => text !== "hidden"); }
 	emit("session_start");
-	return { emit, send, execution, rebuild, row, rows, frames, present, presentation, ui: ctx.ui, toggle: () => toggle("", ctx) };
+	function focus(session?: string) {
+		focused = session;
+		emit("agent_view_changed", { agentId: session, sessionId: session ?? "main" });
+	}
+	return { emit, send, execution, rebuild, row, rows, frames, present, presentation, focus, ui: ctx.ui, toggle: () => toggle("", ctx) };
 }
 
 test("one row per declaration in order, not completion order or message count", () => {
@@ -221,6 +228,31 @@ function terminal() {
 	}
 	return { ...d, card, paints, disable: () => { enabled = false; }, hideReads: () => { previews = false; } };
 }
+
+test("focused children isolate repeated IDs and ignore stale hits when switching views", () => {
+	const d = terminal();
+	for (const [name, label] of [["bash","Command"], ["todo","Plan"], ["eval","Eval"], ["read","Read"], ["grep","Search"], ["mcp__test","MCP"]]) {
+		const t = call(name, name);
+		d.focus();
+		d.send(assistant(t));
+		d.send(result(t));
+		d.focus("first");
+		const card = d.card(t);
+		expect(card.rows[0]).toStartWith("▸ " + label);
+		expect(card.press({}, 1)).toBe(true);
+		const opened = d.card(t);
+		expect(opened.rows[0]).toStartWith("▾ ");
+		d.focus("second");
+		expect(d.card(t).rows[0]).toStartWith("▸ ");
+		expect(opened.press()).toBe(false);
+		expect(d.card(t, { isError: true }).hits).toBeUndefined();
+		d.focus();
+		expect(d.card(t).rows[0]).toStartWith("▸ ");
+		d.focus("first");
+		expect(d.card(t).press()).toBe(true);
+		expect(d.card(t).rows[0]).toStartWith("▸ ");
+	}
+});
 
 test("action arrow or action name toggles only its row; bulk arrow toggles its category", () => {
 	const d = terminal();

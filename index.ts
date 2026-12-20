@@ -103,6 +103,12 @@ export default function quietTerminal(pi: ExtensionAPI, mount = attach): void {
 	let opening = false;
 	let tail: { count: number; groups: Map<Category, Group> } | undefined;
 	let calls = new Map<string, Call>();
+	const children = new Map<string, Map<string, Call>>();
+	let focused: string | undefined;
+	const visibleCalls = () => focused === undefined ? calls : children.get(focused);
+	pi.on("agent_view_changed", event => {
+		focused = event.agentId === undefined ? undefined : event.sessionId;
+	});
 	let seen = new WeakSet<object>();
 	const pending = new Set<Call>();
 	const running = new Set<string>();
@@ -271,6 +277,10 @@ export default function quietTerminal(pi: ExtensionAPI, mount = attach): void {
 
 	function rebuild(event: { type: string }, ctx: ExtensionContext) {
 		if (!interactive(ctx)) return;
+		if (event.type === "session_switch" || event.type === "session_clear") {
+			children.clear();
+			focused = undefined;
+		}
 		const old = calls;
 		calls = new Map();
 		reset();
@@ -292,7 +302,7 @@ export default function quietTerminal(pi: ExtensionAPI, mount = attach): void {
 	}
 
 	function resolve(id: string, name: string): Member | undefined {
-		const call = calls.get(id);
+		const call = visibleCalls()?.get(id);
 		if (!ui || !controls || !call?.group || call.name !== name || !eligible(call) || !call.description) return;
 		const group = call.group;
 		(group.revision ??= controls.signal(0))();
@@ -304,7 +314,7 @@ export default function quietTerminal(pi: ExtensionAPI, mount = attach): void {
 	}
 
 	function toggle(id: string, bulk: boolean) {
-		const call = calls.get(id)!;
+		const call = visibleCalls()!.get(id)!;
 		const group = call.group!;
 		const open = bulk ? !group.all : !call.open;
 		group.follow = bulk && open;
@@ -333,16 +343,39 @@ export default function quietTerminal(pi: ExtensionAPI, mount = attach): void {
 		detach = undefined;
 		controls = ui = undefined;
 		calls.clear();
+		children.clear();
+		focused = undefined;
 		reset();
 	});
 
-	function present(block: TranscriptBlock): TranscriptPresentation {
+	// The main runner does not receive child tool events. Derive each child row
+	// from the projected block, not draw order (which is not chronological).
+	function childCall(session: string, id: string, name: string): Call | undefined {
+		const kind = category(name);
+		if (!kind) return;
+		let rows = children.get(session);
+		if (!rows) children.set(session, rows = new Map());
+		const previous = rows.get(id);
+		if (previous?.name === name) return previous;
+		const call: Call = { id, name, intent: "", status: "success", recorded: true, open: false };
+		call.group = { kind, members: [call], first: call, count: 1, all: false, follow: false };
+		rows.set(id, call);
+		return call;
+	}
+
+	function present(block: TranscriptBlock, session?: string): TranscriptPresentation {
+		// Replay paints before agent_view_changed fires.
+		focused = session;
 		if (!ui || block.type !== "toolCall") return;
 		if (ui.getToolsExpanded() || opening || block.toolName === "ask") return "full";
 		const { id, toolName } = block;
 		const actual = outcome(toolName, block.isError, block.result?.details);
-		const call = calls.get(id);
-		const status = actual !== "success" ? actual : call?.status ?? early.get(id)?.status;
+		const call = session === undefined ? calls.get(id) : childCall(session, id, toolName);
+		const status = session !== undefined || actual !== "success" ? actual : call?.status ?? early.get(id)?.status;
+		if (session !== undefined && call) {
+			call.status = actual;
+			if (actual !== "success") call.read = undefined;
+		}
 		if (status === "Not run" || status === "Interrupted") return { compact: { label: status + " · " + short(toolName) } };
 		if (!id?.trim() || (status && status !== "success" && status !== "pending")) return;
 		if (!call) {
@@ -361,7 +394,7 @@ export default function quietTerminal(pi: ExtensionAPI, mount = attach): void {
 		const span = { t: label, [summary]: id };
 		return { compact: { label: [span] } };
 	}
-	pi.registerTranscriptPresenter(present);
+	pi.registerTranscriptPresenter(present, { focusedSubagents: true });
 
 	pi.registerCommand("quiet-details", {
 		description: "Toggle all tool details, including scrollback",
