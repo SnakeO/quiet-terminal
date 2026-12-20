@@ -105,9 +105,13 @@ export default function quietTerminal(pi: ExtensionAPI, mount = attach): void {
 	let calls = new Map<string, Call>();
 	const children = new Map<string, Map<string, Call>>();
 	let focused: string | undefined;
+	let focusRevision: Signal<number> | undefined;
 	const visibleCalls = () => focused === undefined ? calls : children.get(focused);
+	// Outgoing and parked cards can still be presented while a new view is being built.
+	// Only the committed view change determines which calls receive clicks.
 	pi.on("agent_view_changed", event => {
 		focused = event.agentId === undefined ? undefined : event.sessionId;
+		focusRevision?.update(n => n + 1);
 	});
 	let seen = new WeakSet<object>();
 	const pending = new Set<Call>();
@@ -302,6 +306,7 @@ export default function quietTerminal(pi: ExtensionAPI, mount = attach): void {
 	}
 
 	function resolve(id: string, name: string): Member | undefined {
+		focusRevision?.();
 		const call = visibleCalls()?.get(id);
 		if (!ui || !controls || !call?.group || call.name !== name || !eligible(call) || !call.description) return;
 		const group = call.group;
@@ -331,7 +336,10 @@ export default function quietTerminal(pi: ExtensionAPI, mount = attach): void {
 	pi.on("session_start", async (event, ctx) => {
 		if (!interactive(ctx)) return;
 		rebuild(event, ctx);
-		detach = await connect(mount, ctx, resolve, toggle, available => { controls = available; });
+		detach = await connect(mount, ctx, resolve, toggle, available => {
+			controls = available;
+			focusRevision = controls.signal(0);
+		});
 	});
 	pi.on("session_switch", rebuild);
 	pi.on("session_branch", rebuild);
@@ -341,7 +349,7 @@ export default function quietTerminal(pi: ExtensionAPI, mount = attach): void {
 	pi.on("session_shutdown", () => {
 		detach?.();
 		detach = undefined;
-		controls = ui = undefined;
+		focusRevision = controls = ui = undefined;
 		calls.clear();
 		children.clear();
 		focused = undefined;
@@ -364,8 +372,6 @@ export default function quietTerminal(pi: ExtensionAPI, mount = attach): void {
 	}
 
 	function present(block: TranscriptBlock, session?: string): TranscriptPresentation {
-		// Replay paints before agent_view_changed fires.
-		focused = session;
 		if (!ui || block.type !== "toolCall") return;
 		if (ui.getToolsExpanded() || opening || block.toolName === "ask") return "full";
 		const { id, toolName } = block;
@@ -405,7 +411,7 @@ export default function quietTerminal(pi: ExtensionAPI, mount = attach): void {
 			// and this command on one global flag, separate from local choices.
 			if (!expand) ctx.ui.setToolsExpanded(false);
 			opening = expand;
-			try { ctx.ui.refreshTranscript([...calls.keys()]); }
+			try { ctx.ui.refreshTranscript([...(visibleCalls()?.keys() ?? [])]); }
 			finally { opening = false; }
 			if (expand) ctx.ui.setToolsExpanded(true);
 		},

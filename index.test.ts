@@ -239,6 +239,8 @@ test("focused children isolate repeated IDs and ignore stale hits when switching
 		d.focus("first");
 		const card = d.card(t);
 		expect(card.rows[0]).toStartWith("▸ " + label);
+		// A background repaint of the parked main transcript must not retarget the click.
+		d.present({ type: "toolCall", toolName: name, id: t.id, args: t.arguments, isError: false, isPartial: false });
 		expect(card.press({}, 1)).toBe(true);
 		const opened = d.card(t);
 		expect(opened.rows[0]).toStartWith("▾ ");
