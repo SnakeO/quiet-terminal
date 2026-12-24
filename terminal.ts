@@ -27,7 +27,7 @@ function syncReadInputs(ctx: ExtensionContext, mode: InteractiveMode, reactive: 
 	const present: InteractiveMode["presentReadGroup"] = function (this: InteractiveMode, options) {
 		const pending = original.call(this, options);
 		const { group, block } = pending;
-		if (!group || this.viewSession.sessionManager !== ctx.sessionManager || watched.has(group)) return pending;
+		if (!group || this.session.sessionManager !== ctx.sessionManager || this.collabGuest || watched.has(group)) return pending;
 		watched.add(group);
 		createRoot(dispose => {
 			stops.add(dispose);
@@ -146,6 +146,8 @@ export interface Member {
 	open: boolean;
 	kind: string;
 	description: string;
+	why?: string;
+	result?: string;
 	bulk?: { label: string; open: boolean };
 	read?: Extract<TranscriptBlock, { type: "toolCall" }>;
 }
@@ -207,8 +209,9 @@ export function connect(mount: typeof attach, ctx: ExtensionContext, resolve: (i
 			paint(node, cx) {
 				const props = node.props() as Tool;
 				const slot = locate(node, props);
-				if (!slot || cx.height === 0) return native(node, cx);
-				const { call, kind, description, open, bulk } = slot.member;
+				if (!slot) return native(node, cx);
+				if (cx.height === 0) return { rows: [] };
+				const { call, kind, description, why, result, open, bulk } = slot.member;
 				const arrow = open ? "▾" : "▸";
 				const width = visibleWidth(arrow);
 				if (cx.width <= width + 1) return native(node, cx);
@@ -226,7 +229,8 @@ export function connect(mount: typeof attach, ctx: ExtensionContext, resolve: (i
 				const pending = status === "pending" || status === "running";
 				const note = pending ? theme.fg("muted", " · pending") :
 					status === "warning" ? theme.fg("warning", " · warning") : "";
-				const prefix = theme.fg("accent", arrow) + " " + theme.fg("accent", kind.padEnd(9));
+				const labelWidth = 9;
+				const prefix = theme.fg("accent", arrow) + " " + theme.fg("accent", kind.padEnd(labelWidth));
 				let line = prefix + description + note;
 				if (bulk) {
 					const icon = bulk.open ? "▾" : "▸";
@@ -243,16 +247,25 @@ export function connect(mount: typeof attach, ctx: ExtensionContext, resolve: (i
 						hits.push(category);
 					}
 				}
-				line = truncate(line, cx.width);
-				if (!open || cx.height === 1) return { rows: [line], hits };
+				const rows = [truncate(line, cx.width)];
+				const limit = cx.height ?? Infinity;
+				if ((why || result) && limit > 1 && cx.width > kindCol + labelWidth) {
+					const indent = " ".repeat(kindCol);
+					if (why) rows.push(truncate(indent + theme.fg("muted", "  Why".padEnd(labelWidth)) + why, cx.width));
+					if (result && rows.length < limit)
+						rows.push(truncate(indent + theme.fg("muted", "  Result".padEnd(labelWidth)) + result, cx.width));
+				}
+				const offset = rows.length;
+				if (!open || offset >= limit) return { rows, hits };
 				const tool = expandedTool(node, props, slot.member, preview());
 				const body = native(tool, cx.height === undefined ? cx :
-					Object.create(cx, { height: { value: cx.height - 1 } }));
-				for (const hit of body.hits ?? []) hits.push({ ...hit, row: hit.row + 1 });
+					Object.create(cx, { height: { value: cx.height - offset } }));
+				for (const row of body.rows) rows.push(row);
+				for (const hit of body.hits ?? []) hits.push({ ...hit, row: hit.row + offset });
 				const block: Block = {
-					...body, rows: [line, ...body.rows], hits,
-					...(body.cursor && { cursor: { ...body.cursor, row: body.cursor.row + 1 } }),
-					heading: 1 + (body.heading ?? 0),
+					...body, rows, hits,
+					...(body.cursor && { cursor: { ...body.cursor, row: body.cursor.row + offset } }),
+					heading: offset + (body.heading ?? 0),
 				};
 				return block;
 			},

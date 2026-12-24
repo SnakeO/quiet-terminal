@@ -1,17 +1,19 @@
 # Quiet Terminal
 
 A [omp](https://github.com/can1357/oh-my-pi) extension that turns the noisy tool
-activity in the fullscreen transcript into one compact, click-to-expand line per
-action.
+activity in the fullscreen transcript into compact, click-to-expand cards.
 
-Instead of walls of "Running tests…", "Reading file…" output, every tool call
-collapses to a single row:
+Each card can show why the agent ran a tool and what it returned:
 
 ```text
-▸ Read     ui/index.ts            ▸ all 2 reads
 ▸ Command  Running tests          ▸ all 6 commands
-▸ Eval     Checking layouts       ▸ all 8 evaluations
-▸ Read     terminal.ts
+    Why    Check for regressions
+    Result 22 pass 0 fail
+▸ Eval     Counting matches
+    Why    Check the number of hits
+    Result 42
+▸ Plan     Updating progress
+    Result 1 done · 2 open
 ```
 
 - **Click the arrow or the blue action word** to expand that one call inline and
@@ -26,8 +28,7 @@ collapses to a single row:
 
 ## How it works
 
-omp's transcript presenter API only accepts compact label strings — no click
-callbacks. This extension registers a transcript presenter that emits one
+This extension registers a transcript presenter that emits one
 labeled row per tool call, then decorates the host's own `omp.tool` painter and
 role widget (from `@oh-my-pi/pi-tui/term/paint` and `term/widgets`, the live
 host modules — never a private copy) to paint a disclosure arrow with an exact
@@ -36,9 +37,14 @@ time, so stale hits after a re-render or a session branch can never toggle the
 wrong thing. Everything unrelated delegates to the native painter unchanged:
 selection drags, wheel scrolling, overlays and modified clicks behave as before.
 
-The compact rows show only what the host already projects for display (the
-tool's intent field, file paths, eval titles). Shell arguments, source code and
-result bodies never appear in a folded row.
+**Why** comes from the tool's intent or eval title. **Result** uses a short
+agent summary when available. Otherwise, completed commands and evaluations
+preview up to 96 characters of their displayed output, not the elapsed time.
+Plans show task counts. Expand the card for the full output.
+
+**Privacy:** Output previews may contain sensitive information. The extension
+hides some common credential patterns, but the filter is not exhaustive.
+Check your transcript before sharing screenshots.
 
 ## Requirements
 

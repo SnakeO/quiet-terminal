@@ -13,9 +13,9 @@ function call(id: string, name = "read", intent?: string, args: object = { path:
 function assistant(...content: unknown[]) {
 	return Object.freeze({ role: "assistant", content: Object.freeze(content) });
 }
-function result(tool: Tool, details: unknown = {}, isError = false) {
+function result(tool: Tool, details: unknown = {}, isError = false, text = "PRIVATE") {
 	return Object.freeze({ role: "toolResult", toolCallId: tool.id, toolName: tool.name, isError, details,
-		content: Object.freeze([{ type: "text", text: "PRIVATE" }]) });
+		content: Object.freeze([{ type: "text", text }]) });
 }
 function branch(...messages: unknown[]) {
 	return messages.map(message => ({ type: "message", message }));
@@ -24,6 +24,7 @@ function branch(...messages: unknown[]) {
 function driver(mode = "tui", kind = "main", hasUI = true, mount: typeof attach = async () => undefined) {
 	let expanded = false;
 	let history: unknown[] = [];
+	const entries: { type: "custom"; customType: string; data: unknown }[] = [];
 	const frames: { ids: string[]; expanded: boolean }[] = [];
 	const ctx = { mode, hasUI, agent: { kind }, sessionManager: { getBranch: () => history }, ui: {
 		getToolsExpanded: () => expanded,
@@ -32,11 +33,15 @@ function driver(mode = "tui", kind = "main", hasUI = true, mount: typeof attach 
 	} };
 	type EventHandler = (event: object, context: typeof ctx) => unknown;
 	const hooks = new Map<string, EventHandler>();
-	let present!: (block: TranscriptBlock) => TranscriptPresentation;
+	let present!: (block: TranscriptBlock, session?: string) => TranscriptPresentation;
+	let focused: string | undefined;
 	let toggle!: (args: string, context: typeof ctx) => Promise<void>;
 	quietTerminal({
 		on(name: string, handle: EventHandler) { hooks.set(name, handle); },
-		registerTranscriptPresenter(fn: typeof present) { present = fn; },
+		appendEntry(customType: string, data: unknown) { entries.push({ type: "custom", customType, data }); },
+		registerTranscriptPresenter(fn: typeof present, options?: { focusedSubagents?: boolean }) {
+			present = options?.focusedSubagents ? fn : block => fn(block);
+		},
 		registerCommand(name: string, command: { handler: typeof toggle }) {
 			if (name === "quiet-details") toggle = command.handler;
 		},
@@ -54,7 +59,7 @@ function driver(mode = "tui", kind = "main", hasUI = true, mount: typeof attach 
 	}
 	function presentation(tool: Tool, frame: object = {}) {
 		return present(Object.freeze({ type: "toolCall" as const, toolName: tool.name, id: tool.id,
-			args: tool.arguments, isError: false, isPartial: false, ...frame }));
+			args: tool.arguments, isError: false, isPartial: false, ...frame }), focused);
 	}
 	function row(tool: Tool, frame: object = {}) {
 		const answer = presentation(tool, frame);
@@ -64,7 +69,20 @@ function driver(mode = "tui", kind = "main", hasUI = true, mount: typeof attach 
 	}
 	function rows(tools: Tool[]) { return tools.map(t => row(t)).filter(text => text !== "hidden"); }
 	emit("session_start");
-	return { emit, send, execution, rebuild, row, rows, frames, present, presentation, ui: ctx.ui, toggle: () => toggle("", ctx) };
+	function focus(session?: string) {
+		focused = session;
+		emit("agent_view_changed", { agentId: session, sessionId: session ?? "main" });
+	}
+	function prompt() { emit("before_agent_start", { reason: "prompt", systemPrompt: [] }); }
+	function rewrite(message: unknown) {
+		return (emit("assistant_message", { message }) as { content: unknown[] } | undefined)?.content;
+	}
+	function details(tool: Tool) {
+		const answer = presentation(tool);
+		return typeof answer === "object" ? answer.compact.rows : undefined;
+	}
+	return { emit, send, execution, rebuild, row, rows, frames, present, presentation, focus, ui: ctx.ui, toggle: () => toggle("", ctx),
+		prompt, rewrite, details, entries };
 }
 
 test("one row per declaration in order, not completion order or message count", () => {
@@ -109,6 +127,73 @@ test("use projected paths and safe one-line intent, never code or shell argument
 	const g = call("g", "grep", "Finding users"), p = call("p","todo"), m = call("m","mcp__tools__list");
 	d.send(assistant(g,p,m));
 	expect(d.rows([g,p,m])).toEqual(["Search   Finding users", "Plan     Updating plan", "MCP      tools · list"]);
+});
+
+test("reasons use projected intent or eval title and keep file selectors out of the split", () => {
+	const d = driver();
+	const read = call("r", "read", "Reading config: Find who chooses the port.", { path: "/tmp/src/settings.ts:10" });
+	const ev = call("e", "eval", "Not used", { title: "Counting ports: Check for duplicate bindings.", code: "PRIVATE" });
+	const sh = call("s", "bash", undefined, { i: "Checking port: See whether another server is listening." });
+	const ref = call("u", "grep", "Finding https://host:42");
+	d.send(assistant(read, ev, sh, ref));
+	expect(d.rows([read, ev, sh, ref])).toEqual(["Read     Reading config · src/settings.ts:10", "Eval     Counting ports",
+		"Command  Checking port", "Search   Finding https://host:42"]);
+	expect(d.details(read)).toEqual(["Why: Find who chooses the port."]);
+	expect(d.details(ev)).toEqual(["Why: Check for duplicate bindings."]);
+	expect(d.details(sh)).toEqual(["Why: See whether another server is listening."]);
+	expect(d.details(ref)).toBeUndefined();
+});
+
+test("next public results follow declarations, preserve native rows and replay after compaction", () => {
+	const d = driver();
+	const a = call("a", "bash", "Checking build: Find the failing step."), b = call("b", "edit"), c = call("c");
+	const prior = [assistant(a, b, c), result(c), result(b), result(a, { exitCode: 1 })];
+	d.prompt();
+	for (const message of prior) d.send(message);
+	const thinking = { type: "thinking", thinking: "PRIVATE" };
+	const next = call("next");
+	const lines = { type: "text", text: "Result 1: Missing compiler.\nResult 2: Updated config.\nResult 3: Found the port." };
+	const updated = d.rewrite(assistant(thinking, lines, next))!;
+	expect(updated).toEqual([thinking, { type: "text", text: "Result 2: Updated config." }, next]);
+	expect(updated[0]).toBe(thinking);
+	expect(updated[2]).toBe(next);
+	expect(d.row(a)).toBe("Command  Failed · Checking build");
+	expect(d.details(a)).toEqual(["Why: Find the failing step.", "Result: Missing compiler."]);
+	expect(d.details(c)).toEqual(["Result: Found the port."]);
+	expect(JSON.stringify(d.entries)).not.toMatch(/PRIVATE|Updated config/);
+	d.rebuild([...branch(...prior), ...d.entries, ...branch(assistant(...updated))], "session_compact");
+	expect(d.details(a)?.at(-1)).toBe("Result: Missing compiler.");
+	expect(d.details(c)).toEqual(["Result: Found the port."]);
+	expect(d.row(b)).toBe("native:b");
+});
+
+test("only a completed, immediate batch consumes a dedicated prefix, never a standalone answer", () => {
+	const d = driver();
+	const a = call("a");
+	const text = (text: string) => assistant({ type: "text", text });
+	const answer = "The port is 8080.\n\nResult 1: Keep this example.";
+	const message = text("Result 1: Found port 8080.\n\n" + answer);
+	d.prompt();
+	d.send(assistant(a));
+	d.execution(a);
+	expect(d.rewrite(message)).toBeUndefined();
+	d.send(result(a));
+	for (const other of [answer, "Result 1: The only answer.", "Result 1: One\nResult 1: Two\n\nAnswer",
+		"Result 2: No such call\n\nAnswer", "Result 1: Code\nnot a result\n\nAnswer"]) {
+		expect(d.rewrite(text(other))).toBeUndefined();
+	}
+	expect(d.entries).toEqual([]);
+	expect(d.rewrite(message)).toEqual([{ type: "text", text: answer }]);
+	d.send(text(answer));
+	const b = call("b");
+	d.send(assistant(b));
+	d.send(result(b));
+	d.send(assistant(call("c")));
+	expect(d.rewrite(message)).toBeUndefined();
+	expect(d.details(b)).toBeUndefined();
+	d.rebuild(branch(assistant(a), result(a)));
+	expect(d.rewrite(message)).toBeUndefined();
+	expect(d.details(a)).toBeUndefined();
 });
 
 test("errors and background work stay native, skips remain visible, canonical outcomes win", () => {
@@ -222,6 +307,142 @@ function terminal() {
 	return { ...d, card, paints, disable: () => { enabled = false; }, hideReads: () => { previews = false; } };
 }
 
+test("completed commands, evals and plans show facts before the next reply and after replay", () => {
+	const d = terminal();
+	const sh = call("sh", "bash", undefined, { i: "Running checks: Verify the build." });
+	const ev = call("ev", "eval", undefined, { title: "Drawing chart: Compare runs." });
+	const plan = call("p", "todo", "Updating plan: Record progress.");
+	const shell = result(sh, { wallTimeMs: 1250, changes: [{ path: "PRIVATE" }] }, false, "22 pass\n0 fail\n[took 1.25s]");
+	const evaluation = result(ev, { cells: [{ status: "complete", durationMs: 37, output: "PRIVATE" }], images: [{}] }, false, "42");
+	const tasks = ["completed", "abandoned", "in_progress", "pending"].map(status => ({ status, content: "PRIVATE" }));
+	const update = result(plan, { phases: [{ tasks: tasks.slice(0, 2) }, { tasks: tasks.slice(2) }] });
+	const messages = [assistant(sh, ev, plan), update, shell, evaluation];
+	d.prompt();
+	for (const message of messages) d.send(message);
+	function checkRows() {
+		expect(d.card(sh, { result: shell }).rows.slice(1)).toEqual(["    Why    Verify the build.", "    Result 22 pass 0 fail · 1 file changed"]);
+		expect(d.card(ev, { result: evaluation }).rows.slice(1)).toEqual(["    Why    Compare runs.", "    Result 42 · 1 image"]);
+		expect(d.card(plan, { result: update }).rows.slice(1)).toEqual(["    Why    Record progress.", "    Result 1 done · 2 open"]);
+	}
+	checkRows();
+	expect(d.entries).toEqual([]);
+	d.rebuild(branch(...messages));
+	checkRows();
+	d.focus("child");
+	expect(d.card(plan, { result: update }).rows.at(-1)).toBe("    Result 1 done · 2 open");
+	d.disable();
+	expect(d.presentation(sh, { result: shell })).toMatchObject({ compact: {
+		rows: ["Why: Verify the build.", "Result: 22 pass 0 fail · 1 file changed"],
+	} });
+});
+
+test("public summaries replace local facts without duplication, including expanded calls", () => {
+	const d = terminal();
+	const t = call("test", "bash", "Testing parser: Check the suite.");
+	const completed = result(t, { wallTimeMs: 50 }, false, "22 pass");
+	d.prompt();
+	d.send(assistant(t));
+	d.send(completed);
+	const frame = { result: completed };
+	const card = d.card(t, frame);
+	expect(card.rows.at(-1)).toBe("    Result 22 pass");
+	expect(card.press()).toBe(true);
+	expect(d.rewrite(assistant({ type: "text", text: "Result 1: All 22 tests passed.\n\nReady." })))
+		.toEqual([{ type: "text", text: "Ready." }]);
+	expect(d.card(t, frame).rows.slice(1)).toEqual(["    Why    Check the suite.", "    Result All 22 tests passed.", "all lines"]);
+	expect(d.entries[0].data).toEqual([{ id: t.id, text: "All 22 tests passed." }]);
+});
+
+test("folded output removes formatting and timing and suppresses credentials", () => {
+	const d = terminal();
+	const t = call("preview", "bash");
+	d.send(assistant(t));
+	d.send(result(t));
+	const line = (text: string) => d.card(t, { result: result(t, {}, false, text) }).rows.at(-1);
+	expect(line("\u001b[31m42\u001b[0m\n\n[took 1.20s]")).toBe("    Result 42");
+	expect(line("[took 2.00s]")).toBe("    Result No output");
+	expect(line("API_KEY=not-public")).toBe("    Result Sensitive output hidden");
+});
+
+test("never claim final success on partial, failed, background or unsaved results", () => {
+	const d = terminal();
+	const t = call("test", "bash", "Checking output: Verify the command.");
+	const plan = call("todo", "todo", "Updating plan: Save changes.");
+	d.send(assistant(t, plan));
+	const frame = { result: result(t, { wallTimeMs: 10 }) };
+	expect(d.card(t, frame).rows).toHaveLength(2);
+	d.send(frame.result);
+	expect(d.card(t, { ...frame, isPartial: true }).rows).toHaveLength(2);
+	expect(d.card(t, { ...frame, isError: true }).rows).toEqual(["native"]);
+	expect(d.card(t, { result: result(t, { async: { state: "running" } }) }).rows).toEqual(["native"]);
+	const stale = result(plan, { uncommitted: "stale", phases: [] });
+	d.send(stale);
+	expect(d.card(plan, { result: stale }).rows.at(-1)).toBe("    Result Plan update not saved");
+});
+
+test("expanded read previews follow the why and outcome, with metadata scoped to the right call", () => {
+	const d = terminal();
+	const read = call("a", "read", undefined, { path: "prefs.yml", i: "Reading settings: Identify the default." });
+	const write = call("b", "write", undefined, { i: "Saving settings: Keep the selected color.", content: "PRIVATE" });
+	d.prompt();
+	d.send(assistant(read, write));
+	d.send(result(write));
+	d.send(result(read));
+	d.rewrite(assistant({ type: "text", text: "Result 1: Default blue.\nResult 2: Saved green.\n\nReady." }));
+	const frame = { result: { details: { displayContent: { text: "color: blue" } } } };
+	const collapsed = d.card(read, frame);
+	expect(collapsed.rows).toEqual(["▸ Read     Reading settings · prefs.yml", "    Why    Identify the default.", "    Result Default blue."]);
+	expect(collapsed.press()).toBe(true);
+	expect(d.card(read, frame).rows.slice(1)).toEqual(["    Why    Identify the default.", "    Result Default blue.", "color: blue"]);
+	expect(d.card(write).rows).toEqual(["▸ Write    Saving settings", "    Why    Keep the selected color.", "    Result Saved green."]);
+	expect(d.card(write, {}, 18).rows.every(s => Bun.stringWidth(s) <= 18)).toBe(true);
+});
+
+test("a reported failure stays marked and opens the native output in place", () => {
+	const d = terminal();
+	const tool = call("build", "bash", "Checking build: Find the failing step.");
+	const next = call("next");
+	d.prompt();
+	d.send(assistant(tool));
+	d.send(result(tool, { exitCode: 1 }, true));
+	expect(d.row(tool)).toBe("native:build");
+	expect(d.rewrite(assistant({ type: "text", text: "Result 1: Compiler not found." }, next)))
+		.toEqual([{ type: "text", text: "" }, next]);
+	const card = d.card(tool, { isError: true });
+	expect(card.rows[0]).toContain("Failed");
+	expect(card.rows.join("\n")).toContain("Find the failing step.");
+	expect(card.rows.join("\n")).toContain("Compiler not found.");
+	expect(card.press()).toBe(true);
+	expect(d.card(tool, { isError: true }).rows).toContain("all lines");
+});
+
+test("focused children isolate repeated IDs and ignore stale hits when switching views", () => {
+	const d = terminal();
+	for (const [name, label] of [["bash","Command"], ["todo","Plan"], ["eval","Eval"], ["read","Read"], ["grep","Search"], ["mcp__test","MCP"]]) {
+		const t = call(name, name);
+		d.focus();
+		d.send(assistant(t));
+		d.send(result(t));
+		d.focus("first");
+		const card = d.card(t);
+		expect(card.rows[0]).toStartWith("▸ " + label);
+		// A background repaint of the parked main transcript must not retarget the click.
+		d.present({ type: "toolCall", toolName: name, id: t.id, args: t.arguments, isError: false, isPartial: false });
+		expect(card.press({}, 1)).toBe(true);
+		const opened = d.card(t);
+		expect(opened.rows[0]).toStartWith("▾ ");
+		d.focus("second");
+		expect(d.card(t).rows[0]).toStartWith("▸ ");
+		expect(opened.press()).toBe(false);
+		expect(d.card(t, { isError: true }).hits).toBeUndefined();
+		d.focus();
+		expect(d.card(t).rows[0]).toStartWith("▸ ");
+		d.focus("first");
+		expect(d.card(t).press()).toBe(true);
+		expect(d.card(t).rows[0]).toStartWith("▸ ");
+	}
+});
+
 test("action arrow or action name toggles only its row; bulk arrow toggles its category", () => {
 	const d = terminal();
 	const [a,b,c,e] = ["a","b","c","e"].map(id => call(id, "bash", "Same intent"));
@@ -300,8 +521,8 @@ test("interleaved categories expand in place, respect projected reads and surviv
 	const second = { result: { content: [{ type: "text", text: "second" }] } };
 	expect(d.card(a).press({},2)).toBe(true);
 	expect(d.frames.at(-1)?.ids).toEqual(["a","c"]);
-	expect(d.card(a, projected).rows[1]).toBe("redacted");
-	expect(d.card(c, second).rows).toEqual(["▾ Read     c.ts", "second"]);
+	expect(d.card(a, projected).rows.at(-1)).toBe("redacted");
+	expect(d.card(c, second).rows).toEqual(["▾ Read     c.ts", "    Result Read completed", "second"]);
 	expect(d.card(b).rows).toHaveLength(1);
 	expect(d.card(b).press()).toBe(true);
 	expect(d.card(b).rows[1]).toBe("all lines");
@@ -311,11 +532,11 @@ test("interleaved categories expand in place, respect projected reads and surviv
 	expect(d.rows(tools)).toEqual(["full","full","full","full"]);
 	expect(d.card(a).hits).toBeUndefined();
 	await d.toggle();
-	expect(d.card(a, projected).rows[1]).toBe("redacted");
-	expect(d.card(c, second).rows).toEqual(["▸ Read     c.ts"]);
+	expect(d.card(a, projected).rows.at(-1)).toBe("redacted");
+	expect(d.card(c, second).rows).toEqual(["▸ Read     c.ts", "    Result Read completed"]);
 	expect(d.card(b).rows[1]).toBe("all lines");
 	d.hideReads();
-	expect(d.card(a, projected).rows[1]).toBe("native");
+	expect(d.card(a, projected).rows.at(-1)).toBe("native");
 });
 
 test("category follows new members, moves off a failure and rejects stale hits", () => {
@@ -380,7 +601,8 @@ test("guidance is prompt-only, idempotent and isolated from unsupported hosts an
 	const prompt = { reason: "prompt", systemPrompt };
 	const d = driver();
 	const updated = d.emit("before_agent_start", prompt) as { systemPrompt: string[] };
-	expect(updated.systemPrompt).toEqual(["original", "Unless the user asks for more detail, skip routine narration. Give at most one short sentence per meaningful progress update: a finding, decision, blocker or change of direction. Don't repeat tool activity. Keep questions, warnings and final answers complete."]);
+	expect(updated.systemPrompt).toEqual(["original", expect.stringContaining("Brief label: reason")]);
+	expect(updated.systemPrompt[1]).toContain("Result 1:");
 	expect(d.emit("before_agent_start", { ...prompt, ...updated })).toBeUndefined();
 	expect(d.emit("before_agent_start", { ...prompt, reason: "revive" })).toBeUndefined();
 	for (const other of [driver("tui", "child"), driver("tui", "main", false), driver("rpc"), driver("json"), driver("print")]) {
