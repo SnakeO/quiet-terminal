@@ -4,6 +4,7 @@ import type { Block, Hit, Painter } from "@oh-my-pi/pi-tui/term/paint";
 import type { Widget } from "@oh-my-pi/pi-tui/term/widgets";
 import type { Signal, signal } from "@oh-my-pi/pi-tui/reactive";
 import type * as Width from "@oh-my-pi/pi-tui/text/width";
+import { decorate, heading } from "./hearth";
 
 // These are optional, host-owned modules. Never load a private copy of the TUI.
 async function modules() {
@@ -106,6 +107,7 @@ export async function attach(ctx: ExtensionContext, bind: (width: Pick<typeof Wi
 	}
 	const { active, native } = slot;
 	active.peek()?.detach();
+	const restoreTheme = decorate(paint);
 	const enabled = signal(false), preview = signal(false);
 	const update = () => {
 		preview.set(reads.get(settings) === true);
@@ -119,6 +121,7 @@ export async function attach(ctx: ExtensionContext, bind: (width: Pick<typeof Wi
 		detach() {
 			if (active.peek() !== delegate) return;
 			unwatch();
+			restoreTheme();
 			restore?.();
 			active.set(undefined);
 		},
@@ -136,6 +139,7 @@ interface Tool {
 	term?: {
 		expanded?: boolean;
 		compact?: string;
+		startedAt?: number;
 		look?: string;
 		presented?: { path: string; status: string; activityLine?: unknown; label?: unknown };
 	};
@@ -146,6 +150,9 @@ export interface Member {
 	open: boolean;
 	kind: string;
 	description: string;
+	afterTool?: boolean;
+	failed?: boolean;
+	mcp?: { server: string; count: number; absorbed: boolean };
 	why?: string;
 	result?: string;
 	bulk?: { label: string; open: boolean };
@@ -212,48 +219,54 @@ export function connect(mount: typeof attach, ctx: ExtensionContext, resolve: (i
 				if (!slot) return native(node, cx);
 				if (cx.height === 0) return { rows: [] };
 				const { call, kind, description, why, result, open, bulk } = slot.member;
-				const arrow = open ? "▾" : "▸";
-				const width = visibleWidth(arrow);
-				if (cx.width <= width + 1) return native(node, cx);
-				const hits: Hit[] = [];
-				const first: Arrow = { node, col: 0, row: 0, width, height: 1, [disclosure]: { call, open } };
-				hits.push(first);
-				const kindCol = width + 1;
-				const kindWidth = Math.min(visibleWidth(kind), cx.width - kindCol);
-				if (kindWidth > 0) {
-					const label: Arrow = { node, col: kindCol, row: 0, width: kindWidth, height: 1, [disclosure]: { call, open } };
-					hits.push(label);
-				}
 				const theme = cx.theme;
 				const status = props.term?.presented?.status ?? props.status;
 				const pending = status === "pending" || status === "running";
-				const note = pending ? theme.fg("muted", " · pending") :
-					status === "warning" ? theme.fg("warning", " · warning") : "";
-				const labelWidth = 9;
-				const prefix = theme.fg("accent", arrow) + " " + theme.fg("accent", kind.padEnd(labelWidth));
-				let line = prefix + description + note;
-				if (bulk) {
-					const icon = bulk.open ? "▾" : "▸";
-					const cells = visibleWidth(icon);
-					const available = cx.width - cells - 1;
-					const text = available >= bulk.label.length + 25 ? bulk.label : bulk.label.split(" ", 2).join(" ");
-					const col = Math.min(72, available - text.length);
-					if (col >= 18) {
-						line = truncate(line, col - 2, "…", true) + "  " + theme.fg("accent", icon) + " " + theme.fg("muted", text);
-						const category: Arrow = {
-							node, col, row: 0, width: cells, height: 1,
-							[disclosure]: { call, open: bulk.open, bulk: bulk.label },
-						};
-						hits.push(category);
-					}
-				}
-				const rows = [truncate(line, cx.width)];
 				const limit = cx.height ?? Infinity;
-				if ((why || result) && limit > 1 && cx.width > kindCol + labelWidth) {
-					const indent = " ".repeat(kindCol);
-					if (why) rows.push(truncate(indent + theme.fg("muted", "  Why".padEnd(labelWidth)) + why, cx.width));
-					if (result && rows.length < limit)
-						rows.push(truncate(indent + theme.fg("muted", "  Result".padEnd(labelWidth)) + result, cx.width));
+				const hits: Hit[] = [];
+				const target = (col: number, row: number, width: number, group?: string) => {
+					if (width <= 0) return;
+					const hit: Arrow = { node, col, row, width, height: 1, [disclosure]: { call, open, bulk: group } };
+					hits.push(hit);
+				};
+				let rows: string[];
+				if (theme.name === "hearth") {
+					if (slot.member.mcp?.absorbed && !pending && status !== "warning") return { rows: [] };
+					const head = heading(slot.member, cx, pending, status === "warning", props.term?.startedAt, truncate);
+					rows = head.rows;
+					target(0, head.top, 1);
+					target(2, head.top, Math.min(head.nameWidth, cx.width - 2));
+					if (head.bulkCol !== undefined) target(head.bulkCol, head.top, cx.width - head.bulkCol, bulk?.label);
+				} else {
+					const arrow = open ? "▾" : "▸";
+					const width = visibleWidth(arrow);
+					if (cx.width <= width + 1) return native(node, cx);
+					target(0, 0, width);
+					const kindCol = width + 1;
+					target(kindCol, 0, Math.min(visibleWidth(kind), cx.width - kindCol));
+					const note = pending ? theme.fg("muted", " · pending") :
+						status === "warning" ? theme.fg("warning", " · warning") : "";
+					const labelWidth = 9;
+					const prefix = theme.fg("accent", arrow) + " " + theme.fg("accent", kind.padEnd(labelWidth));
+					let line = prefix + description + note;
+					if (bulk) {
+						const icon = bulk.open ? "▾" : "▸";
+						const cells = visibleWidth(icon);
+						const available = cx.width - cells - 1;
+						const text = available >= bulk.label.length + 25 ? bulk.label : bulk.label.split(" ", 2).join(" ");
+						const col = Math.min(72, available - text.length);
+						if (col >= 18) {
+							line = truncate(line, col - 2, "…", true) + "  " + theme.fg("accent", icon) + " " + theme.fg("muted", text);
+							target(col, 0, cells, bulk.label);
+						}
+					}
+					rows = [truncate(line, cx.width)];
+					if ((why || result) && limit > 1 && cx.width > kindCol + labelWidth) {
+						const indent = " ".repeat(kindCol);
+						if (why) rows.push(truncate(indent + theme.fg("muted", "  Why".padEnd(labelWidth)) + why, cx.width));
+						if (result && rows.length < limit)
+							rows.push(truncate(indent + theme.fg("muted", "  Result".padEnd(labelWidth)) + result, cx.width));
+					}
 				}
 				const offset = rows.length;
 				if (!open || offset >= limit) return { rows, hits };

@@ -1,0 +1,34 @@
+{
+  "name": "hearth",
+  "vars": {
+    "paper": "#1f1f1f", "ink": "#e6e6e6", "secondary": "#a8a8a8", "quiet": "#929292",
+    "line": "#565656", "raised": "#292929", "ember": "#cf9170", "leaf": "#73b76c",
+    "rose": "#ed8580", "honey": "#e6bd80", "sky": "#92bde3", "lilac": "#c4addb"
+  },
+  "colors": {
+    "accent": "ember", "border": "line", "borderAccent": "secondary", "borderMuted": "#404040",
+    "success": "leaf", "error": "rose", "warning": "honey", "muted": "secondary", "dim": "quiet",
+    "text": "ink", "assistantMessageText": "ink", "thinkingText": "secondary", "selectedBg": "#44372f",
+    "userMessageBg": "raised", "userMessageText": "ink", "customMessageBg": "raised",
+    "customMessageText": "ink", "customMessageLabel": "ember",
+    "toolPendingBg": "paper", "toolSuccessBg": "paper", "toolErrorBg": "#321f20",
+    "toolTitle": "ink", "toolOutput": "ink",
+    "mdHeading": "ink", "mdLink": "sky", "mdLinkUrl": "secondary", "mdCode": "honey",
+    "mdCodeBlock": "ink", "mdCodeBlockBorder": "line", "mdQuote": "secondary", "mdQuoteBorder": "line",
+    "mdHr": "line", "mdListBullet": "ink", "toolDiffAdded": "leaf", "toolDiffRemoved": "rose",
+    "toolDiffContext": "secondary", "syntaxComment": "quiet", "syntaxKeyword": "lilac",
+    "syntaxFunction": "sky", "syntaxVariable": "ink", "syntaxString": "#a5cc94", "syntaxNumber": "honey",
+    "syntaxType": "#95c6c0", "syntaxOperator": "ember", "syntaxPunctuation": "secondary",
+    "thinkingOff": "quiet", "thinkingMinimal": "secondary", "thinkingLow": "secondary",
+    "thinkingMedium": "secondary", "thinkingHigh": "ember", "thinkingXhigh": "honey",
+    "bashMode": "leaf", "pythonMode": "honey", "btwMode": "ember",
+    "statusLineBg": "paper", "statusLineSep": "line", "statusLineModel": "ink", "statusLinePath": "secondary",
+    "statusLineGitClean": "leaf", "statusLineGitDirty": "honey", "statusLineContext": "secondary",
+    "statusLineSpend": "secondary", "statusLineStaged": "leaf", "statusLineDirty": "honey",
+    "statusLineUntracked": "rose", "statusLineOutput": "secondary", "statusLineCost": "honey",
+    "statusLineSubagents": "ember"
+  },
+  "terminal": { "background": "paper", "foreground": "ink", "chrome": "paper", "widget": "raised" },
+  "export": { "pageBg": "paper", "cardBg": "raised", "infoBg": "raised" },
+  "symbols": { "preset": "unicode", "spinnerFrames": ["✻", "✼", "✽", "✶", "✳", "✶", "✽", "✼"] }
+}

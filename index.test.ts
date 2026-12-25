@@ -269,7 +269,7 @@ test("global toggles share one state including new calls and in-flight results",
 	expect(d.row(call("q", "ask"))).toBe("native:q");
 });
 
-function terminal() {
+function terminal(themeName = "titanium") {
 	let enabled = true, previews = true;
 	let paint!: Painter, mouse!: NonNullable<Widget["mouse"]>;
 	const paints: Array<[string, string]> = [];
@@ -295,7 +295,8 @@ function terminal() {
 		const term = name === "read" ? { look: "read-group", presented: { label, path: "file.txt", status: "success" } } :
 			{ compact: answer === "full" ? undefined : "label" };
 		const node = { key: () => "c" + tool.id, props: () => ({ name, target: label, key: name === "read" ? undefined : tool.id, term }) } as unknown as UiNode;
-		const cx = { width, theme: { fg: (style: string, s: string) => { paints.push([style, s]); return s; } } } as unknown as PaintContext;
+		const color = (style: string, s: string) => { paints.push([style, s]); return s; };
+		const cx = { width, theme: { name: themeName, fg: color, bg: color, style: color } } as unknown as PaintContext;
 		const block = paint(node, cx);
 		function press(event: Partial<Parameters<typeof mouse>[1]> = {}, index = 0) {
 			const hit = block.hits![index];
@@ -306,6 +307,38 @@ function terminal() {
 	}
 	return { ...d, card, paints, disable: () => { enabled = false; }, hideReads: () => { previews = false; } };
 }
+
+test("Hearth keeps shell arguments private and aligns the disclosure with the shortened Bash title", () => {
+	const d = terminal("hearth");
+	const sh = call("sh", "bash", "Checking file: Confirm the write.", { command: "echo PRIVATE" });
+	const done = result(sh, {}, false, "(no output)");
+	d.send(assistant(sh));
+	d.send(done);
+	const card = d.card(sh, { result: done });
+	expect(card.rows).toEqual(["● Bash(Checking file)", "  └  (No output)"]);
+	expect(card.hits![1]).toMatchObject({ col: 2, width: 4, row: 0 });
+	expect(card.press({}, 1)).toBe(true);
+	expect(d.card(sh).rows).toContain("  └  Confirm the write.");
+	expect(d.card(sh).rows).toContain("all lines");
+});
+
+test("Hearth folds only adjacent completed calls to one server and unfolds them in place", () => {
+	const d = terminal("hearth");
+	const a = call("a", "mcp__vme__state"), b = call("b", "mcp__vme__hosts"), c = call("c", "mcp__other__list");
+	const sh = call("sh", "bash", "Waiting");
+	const e = call("e", "mcp__vme__hosts");
+	d.send(assistant(a, b, c, sh, e));
+	for (const t of [a, b, c, sh, e]) d.send(result(t));
+	const head = d.card(a);
+	expect(head.rows).toEqual(["  Called vme 2 times (ctrl+o to expand)"]);
+	expect(d.card(b).rows).toEqual([]);
+	expect(d.card(c).rows.at(-1)).toBe("  Called other (ctrl+o to expand)");
+	expect(d.card(e).rows.at(-1)).toBe("  Called vme (ctrl+o to expand)");
+	expect(head.press({}, 1)).toBe(true);
+	expect(d.card(a).rows).toContain("all lines");
+	expect(d.card(b).rows.at(-1)).toBe("  Called vme (ctrl+o to expand)");
+	expect(d.card(b, {}, 8).rows.every(s => Bun.stringWidth(s) <= 8)).toBe(true);
+});
 
 test("completed commands, evals and plans show facts before the next reply and after replay", () => {
 	const d = terminal();

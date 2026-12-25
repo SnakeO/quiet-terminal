@@ -22,6 +22,8 @@ type Call = {
 	why?: string;
 	result?: string;
 	localResult?: string;
+	afterTool?: boolean;
+	mcpRun?: { server: string; calls: Call[] };
 	read?: Member["read"];
 };
 type Group = {
@@ -196,7 +198,7 @@ export default function quietTerminal(pi: ExtensionAPI, mount = attach): void {
 	let ui: ExtensionContext["ui"] | undefined;
 	let composing = false;
 	let opening = false;
-	let tail: { count: number; groups: Map<Category, Group> } | undefined;
+	let tail: { count: number; groups: Map<Category, Group>; last?: Call } | undefined;
 	let calls = new Map<string, Call>();
 	const children = new Map<string, Map<string, Call>>();
 	let focused: string | undefined;
@@ -238,7 +240,7 @@ export default function quietTerminal(pi: ExtensionAPI, mount = attach): void {
 				if (member.open) opened++;
 			}
 			const all = count > 0 && opened === count;
-			if (group.first === first && group.count === count && group.all === all) continue;
+			if (group.kind !== "MCP" && group.first === first && group.count === count && group.all === all) continue;
 			group.first = first;
 			group.count = count;
 			group.all = all;
@@ -359,7 +361,15 @@ export default function quietTerminal(pi: ExtensionAPI, mount = attach): void {
 		};
 		calls.set(id, call);
 		if (!result) pending.add(call);
-		if (group) {
+		if (group && tail) {
+			call.afterTool = !!tail.last;
+			if (group.kind === "MCP") {
+				const server = short(name.split("__", 2)[1]);
+				const previous = tail.last?.mcpRun;
+				call.mcpRun = previous?.server === server ? previous : { server, calls: [] };
+				call.mcpRun.calls.push(call);
+			}
+			tail.last = call;
 			group.members.push(call);
 			dirty.add(group);
 		}
@@ -475,8 +485,14 @@ export default function quietTerminal(pi: ExtensionAPI, mount = attach): void {
 		if (!ui || !controls || !call?.group || call.name !== name || !eligible(call) || !call.description) return;
 		const group = call.group;
 		(group.revision ??= controls.signal(0))();
+		const run = call.mcpRun;
+		// Collapse only consecutive successes from one server. A failure, a
+		// pending call or a local disclosure leaves each action addressable.
+		const folded = run && run.calls.every(item => item.status === "success" && !item.open);
 		return {
 			call, open: call.open, kind: group.kind, description: call.description, read: call.read,
+			afterTool: call.afterTool, failed: call.status === "error",
+			mcp: run && { server: run.server, count: folded ? run.calls.length : 1, absorbed: !!folded && run.calls[0] !== call },
 			why: call.why, result: call.result ?? call.localResult,
 			bulk: group.first === call && group.count > 1
 				? { label: `all ${group.count} ${plurals[group.kind]}`, open: group.all } : undefined,
